@@ -209,7 +209,7 @@ async function readLiveFeed(endpoint){
       delete window.syncOppsApprovedFeedV1;
       if(error)reject(error);else resolve(data);
     }
-    const timeout=setTimeout(()=>done(Error('Public feed did not respond')),10000);
+    const timeout=setTimeout(()=>done(Error('Public feed did not respond')),25000);
     window.syncOppsApprovedFeedV1=data=>done(null,data);
     script.onerror=()=>done(Error('Public feed request failed'));
     script.src=endpoint+'?v='+Date.now();
@@ -390,11 +390,12 @@ document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('mobileCatalog').
 // visitor's already-open tab. The private server still independently blocks
 // inquiries, and the live feed remains the sole source of published songs.
 function refreshCatalogOnReturn(){
-  if(!document.hidden && Date.now()-lastCatalogRefreshAt>=60000)loadApprovedCatalog();
+  const retryInterval=catalogFeedUnavailable?30000:60000;
+  if(!document.hidden && Date.now()-lastCatalogRefreshAt>=retryInterval)loadApprovedCatalog();
 }
 document.addEventListener('visibilitychange',refreshCatalogOnReturn);
 window.addEventListener('focus',refreshCatalogOnReturn);
-// At most one refresh per minute while visible; none while in a hidden tab.
+// Refresh successful feeds at most once per minute; retry failures after 30 seconds while visible.
 // loadApprovedCatalog removes withdrawn players and fails closed on feed errors.
 window.setInterval(refreshCatalogOnReturn,30000);
 loadApprovedCatalog();
