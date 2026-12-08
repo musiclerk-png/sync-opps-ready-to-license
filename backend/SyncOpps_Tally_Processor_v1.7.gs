@@ -296,12 +296,66 @@ function syncOppsParseOwners_(raw, kind) {
     if(record)rows.push(record);
     else issues.push(kind+' entry '+entry+' could not be safely parsed: '+line);
   }
+  // Only attempt the conservative explicit-format fallback when the legacy parser recovered no rows.
+  // Never override a previously interpreted row, partial split, or conflicting record.
+  if(!rows.length){const recovered=syncOppsParseExplicitOwners_(text,kind);if(recovered)return recovered;}
   // Duplicate owner rows may indicate conflicting or repeated allocations.
   const seen=new Set();
   for(const row of rows){const key=row.owner.toLowerCase().replace(/\s+/g,' ');if(seen.has(key))issues.push(kind+' duplicate ownership entry requires manual review: '+row.owner);seen.add(key);}
   if(!rows.length)issues.push(kind+' ownership not structured; needs manual review');
   return {rows,issues};
 }
+function syncOppsParseExplicitOwners_(raw,kind) {
+  const text=String(raw||'').trim(),rows=[];
+  if(!text)return null;
+  const validName=n=>!!n&&/[A-Za-z]/.test(n)&&!/[<>=@%|]/.test(n)&&!/\b(?:I own|we own|myself|all rights|none|unknown|fiverr)\b/i.test(n)&&!/\d{4,}/.test(n)&&!/^[\d\s.,()]+$/.test(n);
+  const add=(owner,pct,pro='',ipi='')=>{
+    owner=owner.trim();
+    pct=Number(pct);
+    if(!validName(owner)||!Number.isFinite(pct)||pct<0||pct>100)return false;
+    rows.push({owner,pct,extra:kind==='Master'?[]:[pro,ipi]});
+    return true;
+  };
+  if(text.includes('/')&&!text.includes('|')&&!text.includes(',')){
+    const fields=text.replace(/IPI:\s*\r?\n\s*/gi,'IPI: ').split('/').map(x=>x.trim());
+    const share=(fields[1]||'').match(/^(\d{1,3}(?:\.\d+)?)\s*%?(?:\s+ownership)?$/i);
+    if(!share)return null;
+    let pro='',ipi='',contact=false;
+    for(const field of fields.slice(2)){
+      const id=field.match(/^(?:IPI:\s*)?(\d{4,15})$/i);
+      if(/^(ASCAP|BMI|SOCAN|PRS|STIM|SESAC)$/i.test(field)&&!pro)pro=field.toUpperCase();
+      else if(id&&!ipi)ipi=id[1];
+      else if(/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(field)&&!contact)contact=true;
+      else return null;
+    }
+    if(!add(fields[0],share[1],pro,ipi))return null;
+  }else{
+    const lines=text.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+    for(const line of lines){
+      // Prefix share and optional W/P/M category marker; exact PRO and IPI suffix.
+      let m=line.match(/^(\d{1,3}(?:\.\d+)?)%\s+(?:([WPM])\s+)?(.+?)\s*(?:[–—-]\s*)?(?:PRO\s+)?(ASCAP|BMI|SOCAN|PRS|STIM|SESAC|ASACP)\s*(?:[–—-]\s*)?(?:(?:IPI|IP)\s*)?[#:]?\s*[#:]?\s*(\d{4,15})$/i);
+      if(m){
+        if(m[2]&&m[2].toUpperCase()!==({Writer:'W',Publisher:'P',Master:'M'})[kind])return null;
+        if(!add(m[3].trim().replace(/\s*[–—-]\s*$/,''),m[1],m[4].toUpperCase()==='ASACP'?'':m[4].toUpperCase(),m[5]))return null;
+        continue;
+      }
+      m=line.match(/^(.+?)\s+(\d{1,3}(?:\.\d+)?)%\s+(writing|publishing)\s+(ASCAP|BMI|SOCAN|PRS|STIM|SESAC|ASACP)\s*(?:IPI|IP)?\s*[#:]*\s*(\d{4,15})$/i);
+      if(m){
+        if((kind==='Writer'&&m[3].toLowerCase()!=='writing')||(kind==='Publisher'&&m[3].toLowerCase()!=='publishing')||kind==='Master')return null;
+        if(!add(m[1],m[2],m[4].toUpperCase()==='ASACP'?'':m[4].toUpperCase(),m[5]))return null;
+        continue;
+      }
+      m=line.match(/^(.+?)\s+(\d{1,3}(?:\.\d+)?)\s*%?\s+(ASCAP|BMI|SOCAN|PRS|STIM|SESAC)$/i);
+      if(m&&kind==='Writer'){if(!add(m[1],m[2],m[3].toUpperCase()))return null;continue;}
+      m=line.match(/^(.+?)\s+(\d{1,3}(?:\.\d+)?)%\s*(?:master)?$/i);
+      if(m&&kind==='Master'){if(!add(m[1],m[2]))return null;continue;}
+      return null;
+    }
+  }
+  if(!rows.length||Math.abs(rows.reduce((a,r)=>a+r.pct,0)-100)>.001||new Set(rows.map(r=>r.owner.toLowerCase().replace(/\s+/g,' '))).size!==rows.length)return null;
+  return {rows,issues:[]};
+}
+
 function syncOppsSum_(rows) {
   return Math.round(rows.reduce((a,r)=>a+r.pct,0)*1000)/1000;
 }
