@@ -255,26 +255,52 @@ function syncOppsStableId_(prefix, raw) {
   return prefix + '-' + bytes.slice(0,10).map(x=>('0'+(x<0?x+256:x).toString(16)).slice(-2)).join('').toUpperCase();
 }
 function syncOppsParseOwners_(raw, kind) {
-  const text = String(raw || '').trim();
-  if (!text) return {rows:[], issues:[kind+' ownership details missing']};
-  const parts = text.split(/(?:\r?\n|\s*;\s*|\s*\|\s*)+/).map(x=>x.trim()).filter(Boolean);
-  const rows = [], issues = [];
-  for (let p = 0; p < parts.length; p++) {
-    // Do not invent percentages or co-owner splits from prose.
-    const fields = parts[p].split(',').map(x=>x.trim());
-    const percentMatches = parts[p].match(/(?:^|[^\d])(?:100|\d{1,2})(?:\.\d+)?\s*%/g) || [];
-    const percentField = fields.find(x=>/^\d{1,3}(?:\.\d+)?\s*%$/.test(x));
-    const amount = percentField == null ? NaN : Number(percentField.replace('%','').trim());
-    const owner = fields[0] || '';
-    if (!owner || !Number.isFinite(amount) || amount < 0 || amount > 100 || percentMatches.length !== 1) {
-      issues.push(kind+' entry '+(p+1)+' could not be safely parsed: '+parts[p]);
-      continue;
+  const text=String(raw||'').trim();
+  if(!text)return {rows:[],issues:[kind+' ownership details missing']};
+  const rows=[],issues=[];
+  const amountPattern=/^\d{1,3}(?:\.\d+)?\s*%?$/;
+  const explicitAmount=/^(.+?)\s*(?:\((\d{1,3}(?:\.\d+)?\s*%)\)|\s+(\d{1,3}(?:\.\d+)?\s*%))$/;
+  const parse=fields=>{
+    fields=fields.map(x=>x.trim());
+    let owner=fields[0]||'', share=fields[1]||'', rest=fields.slice(2);
+    const inline=owner.match(explicitAmount);
+    if(inline){owner=inline[1].trim();share=inline[2]||inline[3];rest=fields.slice(1);}
+    if(!owner||!/[^\d\s.,%()]/.test(owner)||/%/.test(owner)||/@/.test(owner)||!amountPattern.test(share))return null;
+    const pct=Number(share.replace('%','').trim());
+    if(!Number.isFinite(pct)||pct<0||pct>100)return null;
+    // Any second percentage or short bare number is ambiguous; never invent a split.
+    if(rest.some(x=>/%/.test(x)||(/^\d{1,3}(?:\.\d+)?$/.test(x)&&Number(x)<=100)))return null;
+    let extra=rest;
+    if(kind==='Writer'||kind==='Publisher'){
+      const first=rest[0]||'', second=rest[1]||'';
+      const ipi=x=>{const m=x.match(/^(?:IPI(?:\s*(?:number|no\.?|#|:))?\s*)?(\d{4,15})$/i);return m?m[1]:'';};
+      const combined=first.match(/^([A-Za-z][A-Za-z. -]{1,20})\s+(\d{4,15})$/);
+      if(combined){if(ipi(second))return null;extra=[combined[1].trim(),combined[2]];}
+      else if(ipi(first)){if(ipi(second))return null;extra=['',ipi(first)];}
+      else extra=[/@/.test(first)?'':first,ipi(second)];
+      // Optional contact/administrative text remains in the original private raw response.
     }
-    rows.push({owner:owner, pct:amount,
-      extra:fields.filter((x,i)=>i>0 && x!==percentField)});
+    return {owner,pct,extra};
+  };
+  const lines=text.split(/(?:\r?\n|\s*;\s*)+/).map(x=>x.trim()).filter(Boolean);
+  let entry=0;
+  for(const line of lines){
+    const pipes=line.split('|').map(x=>x.trim());
+    // Legacy multi-owner comma records separated by a vertical bar.
+    // Only use this interpretation if every complete record independently parses.
+    const legacy=pipes.length>1&&pipes.every(x=>x.includes(',')||explicitAmount.test(x))
+      ?pipes.map(x=>parse(x.split(','))):[];
+    if(legacy.length&&legacy.every(Boolean)){rows.push(...legacy);entry+=legacy.length;continue;}
+    const record=parse(pipes.length>1?pipes:line.split(','));
+    entry++;
+    if(record)rows.push(record);
+    else issues.push(kind+' entry '+entry+' could not be safely parsed: '+line);
   }
-  if (!rows.length) issues.push(kind+' ownership not structured; needs manual review');
-  return {rows:rows, issues:issues};
+  // Duplicate owner rows may indicate conflicting or repeated allocations.
+  const seen=new Set();
+  for(const row of rows){const key=row.owner.toLowerCase().replace(/\s+/g,' ');if(seen.has(key))issues.push(kind+' duplicate ownership entry requires manual review: '+row.owner);seen.add(key);}
+  if(!rows.length)issues.push(kind+' ownership not structured; needs manual review');
+  return {rows,issues};
 }
 function syncOppsSum_(rows) {
   return Math.round(rows.reduce((a,r)=>a+r.pct,0)*1000)/1000;

@@ -37,3 +37,6 @@ jobs:
         run: node backend/tests/test_buyer_homepage.js
       - name: Test scheduled intake lock contention and server failures
         run: node backend/tests/test_intake_lock_overlap.js
+
+      - name: Test conservative ownership parsing and ambiguity guards
+        run: node backend/tests/test_ownership_parser.js
